@@ -1,0 +1,48 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-26 builds with Liquid Glass; macos-15 checks the macOS 14/15 fallbacks compile.
+        runner: [macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select the newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+      - name: Generate the project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project Dawck.xcodeproj -scheme Dawck -configuration Release \
+            -destination 'generic/platform=macOS' CODE_SIGN_IDENTITY=- build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Report compile errors
+        if: failure()
+        run: |
+          grep -E "error:" build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+      - name: Test
+        run: |
+          xcodebuild -project Dawck.xcodeproj -scheme Dawck -destination 'platform=macOS' \
+            PRODUCT_BUNDLE_IDENTIFIER=com.matanlevi.Dawck.dev CODE_SIGN_IDENTITY=- test 2>&1 | tail -30
+      - name: Package
+        run: ./scripts/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dawck-4.0-${{ matrix.runner }}
+          path: build/Dawck-4.0.dmg
