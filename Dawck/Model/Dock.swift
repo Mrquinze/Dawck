@@ -237,7 +237,7 @@ struct Dock: Codable, Identifiable, Equatable {
 
     // Behaviour
     var collapseMode: DockCollapseMode = .never
-    var collapseDelay: Double = 0.8
+    var collapseDelay: Double = 0.4
     var revealZone: RevealZone = .standard
     var appearAnimation: AppearAnimation = .slide
     var hidesInFullscreen = false

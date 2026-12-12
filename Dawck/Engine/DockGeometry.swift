@@ -32,7 +32,9 @@ struct DockMetrics: Equatable {
     var plateBreadth: CGFloat { padding + indicatorGutter + labelGutter + tile + padding }
 
     var openOverflow: CGFloat { max(maxTile - tile, 0) + liftAllowance }
-    var endOverflow: CGFloat { max(maxTile - tile, 0) * 0.6 + tile * 0.1 }
+    /// Room past each end of the plate for the plate itself to stretch into
+    /// while magnified tiles push the row apart.
+    var endOverflow: CGFloat { max(maxTile - tile, 0) * 1.15 + tile * 0.1 }
 
     var windowLength: CGFloat { plateLength + 2 * endOverflow + 2 * shadowMargin }
     var windowBreadth: CGFloat { plateBreadth + openOverflow + 2 * shadowMargin }

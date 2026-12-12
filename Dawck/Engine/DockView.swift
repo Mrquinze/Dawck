@@ -267,7 +267,9 @@ final class DockView: NSView {
         var input = DockLayout.Input(widths: widths, magnifies: active.map { $0.item.kind != .separator },
                                      base: metrics.tile, maxSize: metrics.maxTile, gap: metrics.gap, padding: leading,
                                      pointer: pointer == nil && draggingID == nil ? nil : pointerM, strength: strength)
-        input.endSlack = metrics.endOverflow
+        // Tiles may push past the plate's ends only as far as the plate can
+        // stretch to follow them, padding included.
+        input.endSlack = max(0, metrics.endOverflow - metrics.padding)
         input.plateLength = metrics.plateLength
         if let insertionIndex {
             input.gapIndex = min(insertionIndex, widths.count)
@@ -281,6 +283,7 @@ final class DockView: NSView {
         let geometry = DockLayout.compute(input)
         layoutTiles = geometry
         layoutIDs = ids
+        updatePlateExtent(geometry)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -359,6 +362,28 @@ final class DockView: NSView {
         insertionMarker.opacity = 1
     }
 
+    /// Where the plate is right now: it stretches with the row while tiles
+    /// magnify, the way the real Dock's background does.
+    private(set) var plateNow: CGRect?
+
+    private func updatePlateExtent(_ geometry: [DockLayout.Tile]) {
+        guard model.dock.layoutMode == .floating, !isCollapsed, let first = geometry.first, let last = geometry.last,
+              strength > 0.001 || insertionIndex != nil else {
+            plateNow = nil
+            surface.setDynamicFrame(nil)
+            return
+        }
+        let reach = metrics.endOverflow
+        let start = max(min(0, first.center - first.width * first.scale / 2 - metrics.padding), -reach)
+        let end = min(max(metrics.plateLength, last.center + last.width * last.scale / 2 + metrics.padding), metrics.plateLength + reach)
+        let plate = metrics.plateRect
+        let rect = metrics.isHorizontal
+            ? CGRect(x: plate.minX + start, y: plate.minY, width: end - start, height: plate.height)
+            : CGRect(x: plate.minX, y: plate.maxY - end, width: plate.width, height: end - start)
+        plateNow = rect
+        surface.setDynamicFrame(rect)
+    }
+
     // MARK: Pointer
 
     /// The pointer is over the dock, or magnification is still easing.
@@ -366,6 +391,21 @@ final class DockView: NSView {
 
     var interactiveRect: CGRect {
         if isCollapsed { return pillRect.insetBy(dx: -6, dy: -6) }
+        let plate = plateNow ?? metrics.plateRect
+        let reach = metrics.openOverflow
+        let grown: CGRect
+        switch metrics.edge {
+        case .bottom: grown = CGRect(x: plate.minX, y: plate.minY, width: plate.width, height: plate.height + reach)
+        case .top: grown = CGRect(x: plate.minX, y: plate.minY - reach, width: plate.width, height: plate.height + reach)
+        case .left: grown = CGRect(x: plate.minX, y: plate.minY, width: plate.width + reach, height: plate.height)
+        case .right: grown = CGRect(x: plate.minX - reach, y: plate.minY, width: plate.width + reach, height: plate.height)
+        }
+        return metrics.isHorizontal ? grown.insetBy(dx: -4, dy: 0) : grown.insetBy(dx: 0, dy: -4)
+    }
+
+    /// The most the dock can ever cover: the plate stretched as far as it
+    /// goes, and the room above it for magnified tiles.
+    var maxInteractiveRect: CGRect {
         let plate = metrics.plateRect
         let reach = metrics.openOverflow
         let grown: CGRect

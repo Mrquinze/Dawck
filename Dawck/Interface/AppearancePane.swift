@@ -60,8 +60,12 @@ struct AppearancePane: View {
                 ForEach(StyleMaterial.allCases) { material in
                     Button {
                         if let preset = DockStyle.presets.first(where: { $0.material == material }) {
+                            // A new style keeps your colours and how strongly they show.
                             var next = preset
                             next.appearance = style.appearance
+                            next.colors = style.colors
+                            next.angle = style.angle
+                            next.tint = max(preset.tint, style.tint)
                             styles.apply(next)
                         }
                     } label: {
@@ -265,7 +269,7 @@ struct SwatchBackdrop: View {
     var body: some View {
         let a = colors.first ?? .blue
         let b = colors.count > 1 ? colors[colors.count - 1] : .purple
-        LinearGradient(colors: [a.opacity(scheme == .dark ? 0.55 : 0.4), b.opacity(scheme == .dark ? 0.45 : 0.32)],
+        LinearGradient(colors: [a.opacity(scheme == .dark ? 0.8 : 0.65), b.opacity(scheme == .dark ? 0.7 : 0.55)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
             .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.94))
     }

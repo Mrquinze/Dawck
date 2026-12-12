@@ -373,35 +373,47 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Shows the dock. The window is put in place at once and stays still;
+    /// only its contents slide and fade, as Core Animation animations the
+    /// render server runs by itself — moving a window frame by frame from the
+    /// main thread (and re-sampling the blur behind it each time) is what made
+    /// showing and hiding feel laggy.
     private func revealWindow(animated: Bool) {
         panel.ignoresMouseEvents = true
         guard let final = windowFrame(for: content.metrics) else { return }
+        if panel.frame != final { panel.setFrame(final, display: false) }
+        panel.alphaValue = 1
+        guard let layer = content.layer else { panel.orderFrontRegardless(); return }
+        layer.removeAnimation(forKey: "concealOpacity")
+        layer.removeAnimation(forKey: "concealSlide")
+        panel.orderFrontRegardless()
         let style = animated ? dock.appearAnimation : .none
+        guard style != .none else { return }
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = style == .slide ? 0.14 : 0.2
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "revealOpacity")
+
         switch style {
-        case .none:
-            panel.setFrame(final, display: false)
-            panel.alphaValue = 1
-            panel.orderFrontRegardless()
-        case .fade, .pop:
-            panel.setFrame(final, display: false)
-            panel.alphaValue = 0
-            panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.2
-                panel.animator().alphaValue = 1
-            }
-            if style == .pop { content.playEntrance() }
         case .slide:
             let offset = slideOffset()
-            panel.setFrame(final.offsetBy(dx: offset.dx, dy: offset.dy), display: false)
-            panel.alphaValue = 0
-            panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(final, display: false)
-            }
+            let slide = CASpringAnimation(keyPath: dock.edge.isHorizontal ? "transform.translation.y" : "transform.translation.x")
+            slide.fromValue = dock.edge.isHorizontal ? offset.dy : offset.dx
+            slide.toValue = 0
+            slide.isAdditive = true
+            slide.mass = 1
+            slide.stiffness = 420
+            slide.damping = 34
+            slide.initialVelocity = 0
+            slide.duration = min(slide.settlingDuration, 0.45)
+            layer.add(slide, forKey: "revealSlide")
+        case .pop:
+            content.playEntrance()
+        default:
+            break
         }
     }
 
@@ -409,32 +421,48 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
         panel.ignoresMouseEvents = true
         guard panel.isVisible else { return }
         let style = dock.appearAnimation
-        guard animated, style != .none else {
-            panel.alphaValue = 0
+        guard animated, style != .none, let layer = content.layer else {
             panel.orderOut(nil)
             return
         }
-        let current = panel.frame
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-            if style == .slide {
-                let offset = slideOffset()
-                panel.animator().setFrame(current.offsetBy(dx: offset.dx, dy: offset.dy), display: false)
-            }
-        }, completionHandler: { [weak self] in
+        layer.removeAnimation(forKey: "revealOpacity")
+        layer.removeAnimation(forKey: "revealSlide")
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
             guard let self, self.presenceGeneration == generation, self.presence == .hidden else { return }
             self.panel.orderOut(nil)
-            if let frame = self.windowFrame(for: self.content.metrics) { self.panel.setFrame(frame, display: false) }
-        })
+            layer.removeAnimation(forKey: "concealOpacity")
+            layer.removeAnimation(forKey: "concealSlide")
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.16
+        fade.beginTime = CACurrentMediaTime() + (style == .slide ? 0.04 : 0)
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        fade.fillMode = .both
+        fade.isRemovedOnCompletion = false
+        layer.add(fade, forKey: "concealOpacity")
+        if style == .slide {
+            let offset = slideOffset()
+            let slide = CABasicAnimation(keyPath: dock.edge.isHorizontal ? "transform.translation.y" : "transform.translation.x")
+            slide.fromValue = 0
+            slide.toValue = dock.edge.isHorizontal ? offset.dy : offset.dx
+            slide.isAdditive = true
+            slide.duration = 0.2
+            slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 1, 1)
+            slide.fillMode = .forwards
+            slide.isRemovedOnCompletion = false
+            layer.add(slide, forKey: "concealSlide")
+        }
+        CATransaction.commit()
     }
 
     // MARK: Pointer
 
     private func updateHoverRect() {
         guard let content else { return }
-        var rect = content.screenRect(fromViewRect: content.interactiveRect.insetBy(dx: -24, dy: -24))
+        var rect = content.screenRect(fromViewRect: content.maxInteractiveRect.insetBy(dx: -24, dy: -24))
         if let strip = edgeStrip() { rect = rect.union(strip) }
         hoverRect = rect
     }
@@ -494,7 +522,8 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
             self.updatePresence(animated: true)
         }
         revealWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        // Long enough to ignore a pointer that only crosses the edge.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
     }
 
     private func cancelReveal() { revealWork?.cancel(); revealWork = nil }

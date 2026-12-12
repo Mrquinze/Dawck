@@ -51,7 +51,13 @@ final class PlateView: NSView {
     private(set) var look: StyleLook
     var backdrop: Backdrop { didSet { if backdrop != oldValue { effectKey = nil; refresh() } } }
     var detailScale: CGFloat = 1 { didSet { if detailScale != oldValue { refresh() } } }
-    var plateFrame: CGRect = .zero { didSet { if plateFrame != oldValue { needsLayout = true } } }
+    /// The plate at rest. Everything is drawn for this size.
+    var plateFrame: CGRect = .zero { didSet { if plateFrame != oldValue { dynamicFrame = nil; needsLayout = true } } }
+    /// Where the plate is right now, while it stretches to follow magnified
+    /// tiles; `nil` at rest. Moving it redraws nothing: the drawn plate and
+    /// shadow stretch from their middles, keeping their corners.
+    private var dynamicFrame: CGRect?
+    private var currentFrame: CGRect { dynamicFrame ?? plateFrame }
     /// Forces dark or light regardless of the view's appearance (previews).
     var forcedDark: Bool? { didSet { if forcedDark != oldValue { refresh() } } }
     /// When set, the plate fills the view's bounds less this inset.
@@ -78,7 +84,7 @@ final class PlateView: NSView {
 
     private struct ShadowKey: Equatable {
         var size: CGSize
-        var plate: CGRect
+        var margin: CGFloat
         var scale: CGFloat
         var radius: CGFloat
         var detail: CGFloat
@@ -148,8 +154,6 @@ final class PlateView: NSView {
         super.layout()
         if let fitInset { plateFrame = bounds.insetBy(dx: fitInset, dy: fitInset) }
         shadowHost.frame = bounds
-        effectView?.frame = plateFrame
-        decorHost.frame = plateFrame
         refresh()
     }
 
@@ -191,6 +195,34 @@ final class PlateView: NSView {
         return max(1 / scale, (value * scale).rounded() / scale)
     }
 
+    /// Stretches the plate to `frame` (in this view's coordinates) for one
+    /// frame of magnification. Cheap: frames only.
+    func setDynamicFrame(_ frame: CGRect?) {
+        let next = frame == plateFrame ? nil : frame
+        guard next != dynamicFrame else { return }
+        dynamicFrame = next
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        placeGeometry()
+        CATransaction.commit()
+    }
+
+    private var shadowMargin: CGFloat { PlateView.margin(for: style) * detailScale }
+
+    /// Puts the blur, the decoration, the shadow and the highlight where the
+    /// plate is now.
+    private func placeGeometry() {
+        let frame = currentFrame
+        effectView?.frame = frame
+        decorHost.frame = frame
+        let local = CGRect(origin: .zero, size: frame.size)
+        decorLayer.frame = local
+        shineClip.frame = local
+        let m = shadowMargin
+        shadowLayer.frame = frame.insetBy(dx: -m, dy: -m)
+        placeHighlight()
+    }
+
     // MARK: Refresh
 
     func refresh() {
@@ -204,8 +236,8 @@ final class PlateView: NSView {
         let scale = scaleFactor
         updateEffect(radius: r)
 
+        // The decoration, drawn at rest size, stretches from its middle.
         let plateBounds = CGRect(origin: .zero, size: plateFrame.size)
-        decorLayer.frame = plateBounds
         decorLayer.contentsScale = scale
         let decor = DecorKey(size: plateBounds.size, scale: scale, radius: r, detail: detailScale,
                              simulated: backdrop == .simulated, look: look)
@@ -214,28 +246,40 @@ final class PlateView: NSView {
             decorLayer.contents = Self.render(size: plateBounds.size, scale: scale) { ctx in
                 self.drawDecoration(ctx, bounds: plateBounds, radius: r, scale: scale)
             }
+            decorLayer.contentsCenter = Self.center(size: plateBounds.size, cap: r + look.rimWidth + 3)
         }
 
-        shadowLayer.frame = bounds
+        // The shadow and glow, drawn around the rest plate, stretch the same way.
+        let m = shadowMargin
+        let shadowSize = CGSize(width: plateFrame.width + 2 * m, height: plateFrame.height + 2 * m)
         shadowLayer.contentsScale = scale
-        let shadow = ShadowKey(size: bounds.size, plate: plateFrame, scale: scale, radius: r, detail: detailScale,
+        let shadow = ShadowKey(size: shadowSize, margin: m, scale: scale, radius: r, detail: detailScale,
                                shadowColor: look.shadowColor, shadowOpacity: look.shadowOpacity, shadowRadius: look.shadowRadius,
                                shadowOffset: look.shadowOffset, glowColor: look.glowColor, glowOpacity: look.glowOpacity)
         if shadow != shadowKey {
             shadowKey = shadow
             let hasShadow = look.shadowOpacity > 0.005 || look.glowOpacity > 0.01
-            shadowLayer.contents = hasShadow ? Self.render(size: bounds.size, scale: scale) { ctx in
-                self.drawShadow(ctx, radius: r, scale: scale)
+            let plateRect = CGRect(x: m, y: m, width: plateFrame.width, height: plateFrame.height)
+            shadowLayer.contents = hasShadow ? Self.render(size: shadowSize, scale: scale) { ctx in
+                self.drawShadow(ctx, plate: plateRect, radius: r, scale: scale)
             } : nil
+            shadowLayer.contentsCenter = Self.center(size: shadowSize, cap: m + r + 3)
         }
 
-        shineClip.frame = plateBounds
         shineClip.cornerRadius = min(r, min(plateBounds.width, plateBounds.height) / 2)
         shineClip.isHidden = look.shine < 0.01
         shineLayer.opacity = Float(look.shine)
         let diameter = max(min(plateBounds.width, plateBounds.height) * 2.2, 8)
         shineLayer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-        placeHighlight()
+        placeGeometry()
+    }
+
+    /// The stretchable middle of an image whose corners are `cap` points.
+    private static func center(size: CGSize, cap: CGFloat) -> CGRect {
+        guard size.width > 2, size.height > 2 else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        let cx = min(cap, size.width / 2 - 0.5), cy = min(cap, size.height / 2 - 0.5)
+        return CGRect(x: cx / size.width, y: cy / size.height,
+                      width: max(0.0001, (size.width - 2 * cx) / size.width), height: max(0.0001, (size.height - 2 * cy) / size.height))
     }
 
     private func updateEffect(radius r: CGFloat) {
@@ -266,7 +310,7 @@ final class PlateView: NSView {
             if let view = effectView { addSubview(view, positioned: .above, relativeTo: shadowHost) }
         }
         guard let view = effectView else { return }
-        view.frame = plateFrame
+        view.frame = currentFrame
         if let blur = view as? NSVisualEffectView {
             if case .blur(let material) = look.backdrop, blur.material != material { blur.material = material }
             let appearance = NSAppearance(named: look.dark ? .vibrantDark : .vibrantLight)
@@ -367,8 +411,8 @@ final class PlateView: NSView {
         }
     }
 
-    private func drawShadow(_ ctx: CGContext, radius r: CGFloat, scale: CGFloat) {
-        let path = PlateShape.path(in: plateFrame, radius: r)
+    private func drawShadow(_ ctx: CGContext, plate: CGRect, radius r: CGFloat, scale: CGFloat) {
+        let path = PlateShape.path(in: plate, radius: r)
         // Shadow blur and offset are in device pixels, whatever the CTM says.
         if look.shadowOpacity > 0.005 {
             ctx.saveGState()
@@ -426,13 +470,14 @@ final class PlateView: NSView {
     // MARK: Highlight
 
     private func placeHighlight() {
-        guard plateFrame.width > 1, !shineClip.isHidden else { return }
+        let frame = currentFrame
+        guard frame.width > 1, !shineClip.isHidden else { return }
         let target: CGPoint
         if let lightPoint {
-            target = CGPoint(x: min(max(lightPoint.x - plateFrame.minX, 0), plateFrame.width),
-                             y: min(max(lightPoint.y - plateFrame.minY, 0), plateFrame.height))
+            target = CGPoint(x: min(max(lightPoint.x - frame.minX, 0), frame.width),
+                             y: min(max(lightPoint.y - frame.minY, 0), frame.height))
         } else {
-            target = CGPoint(x: plateFrame.width * 0.22, y: plateFrame.height * 1.05)
+            target = CGPoint(x: frame.width * 0.22, y: frame.height * 1.05)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

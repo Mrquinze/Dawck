@@ -280,7 +280,7 @@ extension DockStyle {
 
         var look = StyleLook(
             dark: dark, backdrop: .blur(blurMaterial), glassTint: nil,
-            fill: colors, fillOpacity: tint * 0.35, angle: angle,
+            fill: colors, fillOpacity: tint * 0.6, angle: angle,
             gloss: 0, sheen: 0.1,
             rimTop: CodableColor(white: 1, alpha: (dark ? 0.22 : 0.75) * border),
             rimBottom: CodableColor(white: dark ? 1 : 0, alpha: (dark ? 0.06 : 0.06) * border),
@@ -299,7 +299,7 @@ extension DockStyle {
         case .liquidGlass:
             if nativeGlass {
                 look.backdrop = .liquid(clear: clearGlass)
-                look.glassTint = tint > 0.02 ? p0.with(alpha: tint * 0.6) : nil
+                look.glassTint = tint > 0.02 ? p0.with(alpha: 0.18 + tint * 0.72) : nil
                 look.fill = []
                 look.sheen = 0
                 look.shine = 0
@@ -309,7 +309,7 @@ extension DockStyle {
                 look.shadowRadius = 20
             } else {
                 look.backdrop = .blur(clearGlass ? (dark ? .hudWindow : .underWindowBackground) : blurMaterial)
-                look.fillOpacity = tint * 0.32
+                look.fillOpacity = tint * 0.65
                 look.sheen = 0.22
                 look.rimTop = CodableColor(white: 1, alpha: (dark ? 0.55 : 0.95) * border)
                 look.rimBottom = CodableColor(white: 1, alpha: (dark ? 0.12 : 0.35) * border)
@@ -317,7 +317,7 @@ extension DockStyle {
                 look.shadowOpacity = 0.28 * shadow
             }
         case .vibrancy:
-            look.fillOpacity = tint * 0.3
+            look.fillOpacity = tint * 0.7
             look.sheen = 0.06
             look.rimTop = CodableColor(white: 1, alpha: (dark ? 0.2 : 0.7) * border)
             look.rimBottom = dark ? CodableColor(white: 1, alpha: 0.06 * border) : CodableColor(white: 0, alpha: 0.07 * border)
@@ -326,7 +326,7 @@ extension DockStyle {
             look.shadowRadius = 30
             look.shadowOffset = 9
         case .material:
-            let surface = p0.tone(dark ? 0.15 : 0.935, saturation: 0.2 + tint * 0.6)
+            let surface = p0.tone(dark ? 0.17 : 0.9, saturation: 0.3 + tint * 0.7)
             look.backdrop = alpha < 0.98 ? .blur(blurMaterial) : .none
             look.fill = [surface]
             look.fillOpacity = alpha
@@ -338,8 +338,8 @@ extension DockStyle {
             look.shadowRadius = 14
             look.shadowOffset = 4
             look.foreground = p0.tone(dark ? 0.9 : 0.14, saturation: 0.35)
-            look.container = p0.tone(dark ? 0.28 : 0.85, saturation: 0.75)
-            look.onContainer = p0.tone(dark ? 0.86 : 0.17, saturation: 0.85)
+            look.container = p0.tone(dark ? 0.32 : 0.8, saturation: 1)
+            look.onContainer = p0.tone(dark ? 0.88 : 0.15, saturation: 1)
             look.backing = look.container.with(alpha: 0.45 + tileBacking * 0.55)
             look.indicator = p0.tone(dark ? 0.78 : 0.42, saturation: 1)
             look.accent = look.indicator
@@ -348,7 +348,7 @@ extension DockStyle {
             let base: [CodableColor] = dark
                 ? [CodableColor(white: 1, alpha: 0.24), CodableColor(white: 1, alpha: 0.07)]
                 : [CodableColor(white: 1, alpha: 0.9), CodableColor(white: 0.92, alpha: 0.62)]
-            look.fill = base.map { $0.mixed(with: p0.with(alpha: $0.alpha), tint * 0.45) }
+            look.fill = base.map { $0.mixed(with: p0.with(alpha: $0.alpha), tint * 0.85) }
             look.fillOpacity = alpha
             look.angle = 0
             look.gloss = 0.5
@@ -432,39 +432,39 @@ extension DockStyle {
     /// The curated looks: few, but each one good, in light and dark.
     static let presets: [DockStyle] = [
         preset("Liquid Glass", .liquidGlass) { s in
-            s.tint = 0; s.cornerRadius = 26; s.padding = 9; s.border = 0.8; s.shine = 0.45; s.shadow = 0.6
+            s.tint = 0.3; s.cornerRadius = 26; s.padding = 9; s.border = 0.8; s.shine = 0.45; s.shadow = 0.6
         },
         preset("Liquid Clear", .liquidGlass) { s in
             s.clearGlass = true; s.tint = 0; s.capsule = true; s.padding = 9; s.border = 1; s.shine = 0.6; s.shadow = 0.45
         },
         preset("Liquid Lagoon", .liquidGlass) { s in
             s.colors = Palette.all.first { $0.id == "lagoon" }?.colors ?? s.colors
-            s.tint = 0.45; s.cornerRadius = 26; s.padding = 9; s.border = 0.8; s.shine = 0.5
+            s.tint = 0.6; s.cornerRadius = 26; s.padding = 9; s.border = 0.8; s.shine = 0.5
         },
         preset("Soft Vibrancy", .vibrancy) { s in
-            s.tint = 0; s.cornerRadius = 20; s.padding = 8; s.border = 0.7; s.shine = 0.2; s.shadow = 0.7
+            s.tint = 0.35; s.cornerRadius = 20; s.padding = 8; s.border = 0.7; s.shine = 0.2; s.shadow = 0.7
         },
         preset("Vibrant Dusk", .vibrancy) { s in
             s.appearance = .dark
             s.colors = [CodableColor(hex: "6D5BD0"), CodableColor(hex: "2E6BE6")]
-            s.tint = 0.55; s.cornerRadius = 22; s.padding = 9; s.border = 0.6; s.shine = 0.25; s.shadow = 0.8
+            s.tint = 0.75; s.cornerRadius = 22; s.padding = 9; s.border = 0.6; s.shine = 0.25; s.shadow = 0.8
         },
         preset("Material You", .material) { s in
             s.colors = [CodableColor(hex: "4F7CFF")]
-            s.tint = 0.5; s.capsule = true; s.padding = 10; s.border = 0.3; s.shadow = 0.5
+            s.tint = 0.75; s.capsule = true; s.padding = 10; s.border = 0.3; s.shadow = 0.5
             s.tileShape = .circle; s.tileBacking = 0.8; s.iconStyle = .tinted
         },
         preset("Material Sage", .material) { s in
             s.colors = [CodableColor(hex: "6BAA75")]
-            s.tint = 0.55; s.cornerRadius = 28; s.padding = 10; s.border = 0.3; s.shadow = 0.5
+            s.tint = 0.75; s.cornerRadius = 28; s.padding = 10; s.border = 0.3; s.shadow = 0.5
             s.tileShape = .circle; s.tileBacking = 0.8; s.iconStyle = .original
         },
         preset("Classic Smoke", .classic) { s in
-            s.appearance = .dark; s.tint = 0; s.cornerRadius = 11; s.padding = 7; s.border = 0.8; s.shine = 0.25; s.shadow = 0.8
+            s.appearance = .dark; s.tint = 0.25; s.cornerRadius = 11; s.padding = 7; s.border = 0.8; s.shine = 0.25; s.shadow = 0.8
             s.tileShape = .rounded
         },
         preset("Classic Pearl", .classic) { s in
-            s.appearance = .light; s.tint = 0.1; s.cornerRadius = 11; s.padding = 7; s.border = 0.9; s.shine = 0.2; s.shadow = 0.7
+            s.appearance = .light; s.tint = 0.3; s.cornerRadius = 11; s.padding = 7; s.border = 0.9; s.shine = 0.2; s.shadow = 0.7
             s.tileShape = .rounded
         },
         preset("Aurora", .gradient) { s in
