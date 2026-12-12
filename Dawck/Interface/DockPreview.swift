@@ -17,7 +17,7 @@ struct DockPreview: View {
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.75))
-        .environment(\.colorScheme, forcedDark.map { $0 ? .dark : .light } ?? colorScheme)
+        .environment(\.colorScheme, forcedDark.map { $0 ? ColorScheme.dark : ColorScheme.light } ?? colorScheme)
     }
 
     @Environment(\.colorScheme) private var colorScheme

@@ -56,7 +56,7 @@ final class DockManager {
     }
 
     func controllers(for dockID: UUID) -> [DockController] {
-        controllers.filter { $0.key.dock == dockID }.map(\.value)
+        controllers.filter { $0.key.dock == dockID }.map { $0.value }
     }
 
     /// Brings back a dock hidden from its menu or shortcut.
