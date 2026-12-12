@@ -59,8 +59,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.title = "Dawck"
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
-        window.minSize = NSSize(width: 860, height: 600)
-        window.setContentSize(NSSize(width: 980, height: 720))
+        // Sized to the screen it opens on, so a 1080p display gets a window
+        // that fits with room to spare rather than one sized for a Retina laptop.
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        window.minSize = NSSize(width: 780, height: 540)
+        window.setContentSize(NSSize(width: min(1020, max(780, visible.width * 0.62)), height: min(760, max(540, visible.height * 0.8))))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.setFrameAutosaveName("DawckSettings")
@@ -123,7 +126,7 @@ struct SettingsRoot: View {
                     row(.general, "General", "gearshape.fill", Tint.general)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 250)
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

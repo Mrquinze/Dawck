@@ -84,6 +84,7 @@ final class TileLayer {
             layer.minificationFilter = .trilinear
         }
         glow.opacity = 0
+        glow.isHidden = true
         ring.fillColor = nil
         ring.opacity = 0
         label.alignmentMode = .center
@@ -234,9 +235,11 @@ final class TileLayer {
         }
         indicator.fillColor = context.indicatorColor.cgColor
         indicator.opacity = model.isRunning && context.indicatorStyle.needsGutter ? 0.9 : 0
+        indicator.isHidden = indicator.opacity == 0
     }
 
     private func updateRing(context: TileContext) {
+        ring.isHidden = !(context.indicatorStyle == .ring && model.isRunning)
         guard context.indicatorStyle == .ring else { ring.opacity = 0; return }
         let radius = context.tileShape == .none ? context.base * 0.22 : context.tileShape.cornerRadius(width: host.bounds.width, height: host.bounds.height)
         ring.path = CGPath(roundedRect: host.bounds.insetBy(dx: 1, dy: 1), cornerWidth: radius, cornerHeight: radius, transform: nil)
@@ -271,6 +274,7 @@ final class TileLayer {
         let radius = context.tileShape == .none ? context.base * 0.22 : context.tileShape.cornerRadius(width: host.bounds.width, height: host.bounds.height)
         ring.path = CGPath(roundedRect: host.bounds.insetBy(dx: 1, dy: 1), cornerWidth: radius, cornerHeight: radius, transform: nil)
         if on {
+            ring.isHidden = false
             ring.strokeColor = NSColor.controlAccentColor.cgColor
             ring.lineWidth = 2.5
             ring.opacity = 1
@@ -281,6 +285,10 @@ final class TileLayer {
 
     func setHoverGlow(_ amount: CGFloat, context: TileContext) {
         let running: CGFloat = context.indicatorStyle == .glow && model.isRunning ? 0.55 : 0
-        glow.opacity = Float(max(amount, running))
+        let value = max(amount, running)
+        // Invisible layers are hidden outright, so the compositor skips them.
+        let hidden = value < 0.005
+        if glow.isHidden != hidden { glow.isHidden = hidden }
+        if !hidden { glow.opacity = Float(value) }
     }
 }

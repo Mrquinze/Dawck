@@ -26,7 +26,7 @@ struct DockPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
-                DockPreview(dock: dock, style: styles.style(for: dock.styleID))
+                DockPreview(dock: dock, style: styles.style(for: dock.styleID), height: 150)
                 Picker("", selection: $tab) {
                     ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -39,7 +39,9 @@ struct DockPane: View {
                 case .look: look
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
         }
         .onAppear(perform: consumeNavigation)
         .onChange(of: navigation.focusItem) { _, _ in consumeNavigation() }
@@ -98,125 +100,150 @@ struct DockPane: View {
     // MARK: Layout
 
     private var layout: some View {
-        Form {
-            Section("Placement") {
-                Picker("Edge", selection: bind(\.edge)) {
-                    ForEach(DockEdge.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Placement") {
+                SettingsRow("Edge") {
+                    Picker("", selection: bind(\.edge)) {
+                        ForEach(DockEdge.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
                 }
-                Toggle("On every display", isOn: bind(\.showsOnAllScreens))
+                SettingsToggle("On every display", isOn: bind(\.showsOnAllScreens))
                 if !dock.showsOnAllScreens {
-                    Picker("Display", selection: bind(\.display)) {
-                        ForEach(NSScreen.screens, id: \.self) { screen in Text(screen.localizedName).tag(DisplayIdentity(screen: screen)) }
-                        if !NSScreen.screens.contains(where: { DisplayIdentity(screen: $0) == dock.display }) {
-                            Text("\(dock.display.name) (disconnected)").tag(dock.display)
-                        }
+                    SettingsRow("Display") {
+                        Picker("", selection: bind(\.display)) {
+                            ForEach(NSScreen.screens, id: \.self) { screen in Text(screen.localizedName).tag(DisplayIdentity(screen: screen)) }
+                            if !NSScreen.screens.contains(where: { DisplayIdentity(screen: $0) == dock.display }) {
+                                Text("\(dock.display.name) (disconnected)").tag(dock.display)
+                            }
+                        }.labelsHidden().fixedSize()
                     }
                 }
-                LabeledContent("Position along the edge") {
+                SettingsRow("Position along the edge") {
                     ValueSlider(value: bind(\.alignment), range: 0...1, format: { $0 < 0.05 ? "Start" : $0 > 0.95 ? "End" : abs($0 - 0.5) < 0.03 ? "Centre" : "\(Int($0 * 100))%" })
                 }
-                LabeledContent("Distance from the edge") {
+                SettingsRow("Distance from the edge") {
                     ValueSlider(value: bind(\.edgeMargin), range: 0...80, step: 1, format: { "\(Int($0)) pt" })
                 }
-                Picker("Shape", selection: bind(\.layoutMode)) {
-                    ForEach(DockLayoutMode.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
+                SettingsRow("Shape") {
+                    Picker("", selection: bind(\.layoutMode)) {
+                        ForEach(DockLayoutMode.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 220)
+                }
             }
-            Section("Tiles") {
-                LabeledContent("Size") { ValueSlider(value: bind(\.tileSize), range: 24...128, step: 1, format: { "\(Int($0)) pt" }) }
-                Picker("When hovered", selection: bind(\.hoverStyle)) {
-                    ForEach(HoverStyle.allCases) { Text($0.label).tag($0) }
+            SettingsGroup("Tiles") {
+                SettingsRow("Size") { ValueSlider(value: bind(\.tileSize), range: 24...128, step: 1, format: { "\(Int($0)) pt" }) }
+                SettingsRow("When hovered") {
+                    Picker("", selection: bind(\.hoverStyle)) {
+                        ForEach(HoverStyle.allCases) { Text($0.label).tag($0) }
+                    }.labelsHidden().fixedSize()
                 }
                 if dock.hoverStyle == .magnify {
-                    Toggle("Magnification", isOn: bind(\.magnificationEnabled))
+                    SettingsToggle("Magnification", isOn: bind(\.magnificationEnabled))
                     if dock.magnificationEnabled {
-                        LabeledContent("Magnified size") {
+                        SettingsRow("Magnified size") {
                             ValueSlider(value: bind(\.magnifiedTileSize), range: dock.tileSize...max(dock.tileSize + 1, 220), step: 1, format: { "\(Int($0)) pt" })
                         }
                     }
                 }
-                Picker("Spacing", selection: bind(\.spacing)) {
-                    ForEach(SpacingPreset.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
-                Toggle("Names under tiles", isOn: bind(\.showsLabels))
+                SettingsRow("Spacing") {
+                    Picker("", selection: bind(\.spacing)) {
+                        ForEach(SpacingPreset.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+                }
+                SettingsToggle("Names under tiles", isOn: bind(\.showsLabels))
             }
-            Section("Running apps") {
-                Toggle("Show which apps are open", isOn: bind(\.showsRunningIndicators))
+            SettingsGroup("Open apps") {
+                SettingsToggle("Show which apps are open", isOn: bind(\.showsRunningIndicators))
                 if dock.showsRunningIndicators {
-                    Picker("Indicator", selection: bind(\.indicatorStyle)) {
-                        ForEach(IndicatorStyle.allCases) { Text($0.label).tag($0) }
-                    }.pickerStyle(.segmented)
-                    Toggle("Custom colour", isOn: Binding(get: { dock.indicatorColor != nil },
-                                                         set: { on in docks.mutate(dockID) { $0.indicatorColor = on ? CodableColor(white: 1) : nil } }))
-                    if dock.indicatorColor != nil {
-                        ColorWell(title: "Indicator colour", color: Binding(get: { dock.indicatorColor ?? .white },
-                                                                           set: { value in docks.mutate(dockID) { $0.indicatorColor = value } }))
+                    SettingsRow("Indicator") {
+                        Picker("", selection: bind(\.indicatorStyle)) {
+                            ForEach(IndicatorStyle.allCases) { Text($0.label).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+                    }
+                    SettingsRow("Indicator colour") {
+                        HStack {
+                            if dock.indicatorColor != nil {
+                                ColorWell(title: "", color: Binding(get: { dock.indicatorColor ?? .white },
+                                                                    set: { value in docks.mutate(dockID) { $0.indicatorColor = value } })).labelsHidden()
+                            }
+                            Picker("", selection: Binding(get: { dock.indicatorColor != nil },
+                                                          set: { on in docks.mutate(dockID) { $0.indicatorColor = on ? CodableColor(white: 1) : nil } })) {
+                                Text("From the look").tag(false)
+                                Text("Custom").tag(true)
+                            }.labelsHidden().fixedSize()
+                        }
                     }
                 }
-                Toggle("Fade apps that aren't open", isOn: bind(\.dimsNonRunningApps))
+                SettingsToggle("Fade apps that aren't open", isOn: bind(\.dimsNonRunningApps))
             }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(minHeight: 720)
     }
 
     // MARK: Behavior
 
     private var behavior: some View {
-        Form {
-            Section("Getting out of the way") {
-                Picker("When idle", selection: bind(\.collapseMode)) {
-                    ForEach(DockCollapseMode.allCases) { Text($0.label).tag($0) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Getting out of the way") {
+                SettingsRow("When idle") {
+                    Picker("", selection: bind(\.collapseMode)) {
+                        ForEach(DockCollapseMode.allCases) { Text($0.label).tag($0) }
+                    }.labelsHidden().fixedSize()
                 }
                 if dock.collapseMode.isEnabled {
-                    LabeledContent("After") { ValueSlider(value: bind(\.collapseDelay), range: 0...5, step: 0.1, format: { String(format: "%.1f s", $0) }) }
+                    SettingsRow("After") { ValueSlider(value: bind(\.collapseDelay), range: 0...5, step: 0.1, format: { String(format: "%.1f s", $0) }) }
                 }
                 if dock.collapseMode.collapsesToButton {
-                    TextField("Button label (up to 3 characters)", text: Binding(get: { dock.collapseGlyph },
-                                                                                 set: { value in docks.mutate(dockID) { $0.collapseGlyph = String(value.prefix(3)) } }))
+                    SettingsRow("Button label") {
+                        TextField("Up to 3 characters", text: Binding(get: { dock.collapseGlyph },
+                                                                       set: { value in docks.mutate(dockID) { $0.collapseGlyph = String(value.prefix(3)) } }))
+                            .textFieldStyle(.roundedBorder).frame(width: 140)
+                    }
                 }
-                Toggle("Hide while an app is full screen", isOn: bind(\.hidesInFullscreen))
-                Toggle("Hide when a window covers it", isOn: bind(\.hidesOnWindowOverlap))
+                SettingsToggle("Hide while an app is full screen", isOn: bind(\.hidesInFullscreen))
+                SettingsToggle("Hide when a window covers it", isOn: bind(\.hidesOnWindowOverlap))
                 if dock.hidesInFullscreen || dock.hidesOnWindowOverlap || dock.collapseMode == .fadeOut {
-                    Toggle("Bring it back at the screen edge", isOn: bind(\.revealsAtEdgeWhenHidden))
-                    Picker("Edge sensitivity", selection: bind(\.revealZone)) {
-                        ForEach(RevealZone.allCases) { Text($0.label).tag($0) }
-                    }.pickerStyle(.segmented)
+                    SettingsToggle("Bring it back at the screen edge", isOn: bind(\.revealsAtEdgeWhenHidden))
+                    SettingsRow("Edge sensitivity") {
+                        Picker("", selection: bind(\.revealZone)) {
+                            ForEach(RevealZone.allCases) { Text($0.label).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 240)
+                    }
                 }
-                Picker("Appears with", selection: bind(\.appearAnimation)) {
-                    ForEach(AppearAnimation.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
+                SettingsRow("Appears with") {
+                    Picker("", selection: bind(\.appearAnimation)) {
+                        ForEach(AppearAnimation.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                }
             }
-            Section("Control") {
-                LabeledContent("Show / hide shortcut") { HotKeyRecorder(spec: bind(\.hotkey)) }
-                Toggle("Locked — change only in Edit mode", isOn: bind(\.isLocked))
-                Toggle("Bounce apps while they open", isOn: bind(\.bouncesOnLaunch))
+            SettingsGroup("Control") {
+                SettingsRow("Show / hide shortcut") { HotKeyRecorder(spec: bind(\.hotkey)) }
+                SettingsToggle("Locked", detail: "Tiles change only in Edit mode (right-click the dock).", isOn: bind(\.isLocked))
+                SettingsToggle("Bounce apps while they open", isOn: bind(\.bouncesOnLaunch))
                 if !dock.replacesSystemDock {
-                    Picker("Sits", selection: bind(\.windowLevel)) {
-                        ForEach(DockLevel.allCases) { Text($0.label).tag($0) }
-                    }.pickerStyle(.segmented)
+                    SettingsRow("Sits") {
+                        Picker("", selection: bind(\.windowLevel)) {
+                            ForEach(DockLevel.allCases) { Text($0.label).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                    }
                 }
             }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(minHeight: 520)
     }
 
     // MARK: Look
 
     private var look: some View {
-        Form {
-            Section {
-                Picker("Look", selection: bind(\.styleID)) {
-                    Text("Follow Dawck's look (\(styles.current.name))").tag(UUID?.none)
-                    if !styles.saved.isEmpty { Divider() }
+        SettingsGroup("Look", footer: "Every dock wears Dawck's look unless you give it one of your saved looks. Save looks in Appearance.") {
+            SettingsRow("This dock wears") {
+                Picker("", selection: bind(\.styleID)) {
+                    Text("Dawck's look (\(styles.current.name))").tag(UUID?.none)
                     ForEach(styles.saved) { style in Text(style.name).tag(Optional(style.id)) }
-                }
-                Button("Open Appearance…") { navigation.pane = .appearance }
-            } footer: {
-                Text("Every dock wears Dawck's look unless you give it one of your saved looks. Save looks in Appearance.")
-                    .font(.caption).foregroundStyle(.secondary)
+                }.labelsHidden().fixedSize()
+            }
+            SettingsRow("Edit looks") {
+                Button("Open Appearance") { navigation.pane = .appearance }
             }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(minHeight: 200)
     }
 }
 
@@ -248,9 +275,16 @@ private struct TilesSection: View {
             }
             .card()
 
-            HStack(alignment: .top, spacing: 14) {
-                tileList.frame(width: 290)
-                inspector
+            // Side by side when there's room; stacked on narrower windows.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 14) {
+                    tileList.frame(width: 280)
+                    inspector.frame(minWidth: 420)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    tileList
+                    inspector
+                }
             }
         }
     }
@@ -282,7 +316,7 @@ private struct TilesSection: View {
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 320)
+                .frame(height: min(CGFloat(dock.items.count) * 40 + 16, 340))
             }
         }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -302,7 +336,7 @@ private struct TilesSection: View {
                 Text("Select a tile to edit it.").foregroundStyle(.secondary)
                 Text("Right-click a dock for Edit mode, Add and Lock.").font(.caption).foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity, minHeight: 320)
+            .frame(maxWidth: .infinity, minHeight: 200)
             .card()
         }
     }

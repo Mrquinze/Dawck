@@ -186,8 +186,7 @@ final class DockView: NSView {
         model = new
         metrics = newMetrics
         surface.setStyle(new.style)
-        surface.refresh()
-        context = Self.makeContext(model: new, metrics: newMetrics, look: surface.look, scale: scale, stamp: liveStamp)
+        context = Self.makeContext(model: new, metrics: newMetrics, look: surface.updateLook(), scale: scale, stamp: liveStamp)
         needsLayout = true
 
         CATransaction.begin()
@@ -290,6 +289,16 @@ final class DockView: NSView {
         let style = model.dock.hoverStyle
         let b = metrics.tile
         let indicatorCross = metrics.padding + metrics.labelGutter + metrics.indicatorGutter / 2
+        // At rest, every tile sits on whole device pixels so icons stay crisp
+        // on 1× displays; while magnifying, smooth sub-pixel motion wins.
+        let atRest = strength < 0.001 && draggingID == nil
+        let pixel = scale
+        func snapped(_ p: CGPoint, size: CGSize, anchor: CGPoint) -> CGPoint {
+            guard atRest else { return p }
+            let originX = ((p.x - anchor.x * size.width) * pixel).rounded() / pixel
+            let originY = ((p.y - anchor.y * size.height) * pixel).rounded() / pixel
+            return CGPoint(x: originX + anchor.x * size.width, y: originY + anchor.y * size.height)
+        }
         for (index, id) in ids.enumerated() {
             guard let tile = tiles[id], index < geometry.count else { continue }
             let g = geometry[index]
@@ -313,18 +322,18 @@ final class DockView: NSView {
             default:
                 break
             }
-            tile.host.position = metrics.point(m: g.center, c: metrics.iconBase)
+            tile.host.position = snapped(metrics.point(m: g.center, c: metrics.iconBase), size: tile.host.bounds.size, anchor: metrics.tileAnchor)
             tile.host.transform = transform
             tile.host.zPosition = g.proximity * 20
             tile.setHoverGlow(style == .glow ? g.proximity * 0.9 : 0, context: context)
 
-            tile.indicator.position = metrics.point(m: g.center, c: indicatorCross)
+            tile.indicator.position = snapped(metrics.point(m: g.center, c: indicatorCross), size: .zero, anchor: .zero)
             tile.label.position = metrics.point(m: g.center, c: metrics.padding + metrics.labelGutter / 2)
             let size = g.width * g.scale
             let thick = b * g.scale
             tile.badge.position = metrics.point(m: g.center + size / 2 - 4, c: metrics.iconBase + thick - 4)
             tile.minus.position = metrics.point(m: g.center - size / 2 + 2, c: metrics.iconBase + thick - 2)
-            tile.indicator.isHidden = false
+            tile.indicator.isHidden = tile.indicator.opacity == 0
             tile.label.isHidden = !context.showsLabels
             for layer in [tile.indicator, tile.label, tile.badge, tile.minus] { layer.zPosition = 30 }
         }
@@ -351,6 +360,9 @@ final class DockView: NSView {
     }
 
     // MARK: Pointer
+
+    /// The pointer is over the dock, or magnification is still easing.
+    var isInteracting: Bool { pointer != nil || strength > 0.001 || draggingID != nil }
 
     var interactiveRect: CGRect {
         if isCollapsed { return pillRect.insetBy(dx: -6, dy: -6) }

@@ -19,7 +19,9 @@ struct ReplacePane: View {
                 hero
                 if !takeover.isEnabled { systemSettings }
             }
-            .padding(24)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
         }
         .task {
             guard !loaded else { return }
@@ -77,48 +79,47 @@ struct ReplacePane: View {
     }
 
     private var systemSettings: some View {
-        Form {
-            Section("System Dock") {
-                LabeledContent("Size") { ValueSlider(value: $settings.tileSize, range: 16...128, step: 1, format: { "\(Int($0)) pt" }) }
-                Toggle("Magnification", isOn: $settings.magnification)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("System Dock", footer: "Applying restarts the Dock, which takes a second.") {
+                SettingsRow("Size") { ValueSlider(value: $settings.tileSize, range: 16...128, step: 1, format: { "\(Int($0)) pt" }) }
+                SettingsToggle("Magnification", isOn: $settings.magnification)
                 if settings.magnification {
-                    LabeledContent("Magnified size") { ValueSlider(value: $settings.largeSize, range: 16...128, step: 1, format: { "\(Int($0)) pt" }) }
+                    SettingsRow("Magnified size") { ValueSlider(value: $settings.largeSize, range: 16...128, step: 1, format: { "\(Int($0)) pt" }) }
                 }
-                Picker("Position", selection: $settings.position) {
-                    ForEach(SystemDockPosition.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
-                Picker("Minimise windows using", selection: $settings.minimizeEffect) {
-                    ForEach(MinimizeEffect.allCases) { Text($0.label).tag($0) }
+                SettingsRow("Position") {
+                    Picker("", selection: $settings.position) {
+                        ForEach(SystemDockPosition.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 220)
                 }
-                Toggle("Minimise windows into their app's icon", isOn: $settings.minimizeToApp)
-                Toggle("Automatically hide and show the Dock", isOn: $settings.autohide)
+                SettingsRow("Minimise windows using") {
+                    Picker("", selection: $settings.minimizeEffect) {
+                        ForEach(MinimizeEffect.allCases) { Text($0.label).tag($0) }
+                    }.labelsHidden().fixedSize()
+                }
+                SettingsToggle("Minimise windows into their app's icon", isOn: $settings.minimizeToApp)
+                SettingsToggle("Automatically hide and show the Dock", isOn: $settings.autohide)
                 if settings.autohide {
-                    LabeledContent("Delay") { ValueSlider(value: $settings.autohideDelay, range: 0...2, step: 0.05, format: { String(format: "%.2f s", $0) }) }
-                    LabeledContent("Speed") { ValueSlider(value: $settings.autohideSpeed, range: 0...2, step: 0.05, format: { String(format: "%.2f s", $0) }) }
+                    SettingsRow("Delay") { ValueSlider(value: $settings.autohideDelay, range: 0...2, step: 0.05, format: { String(format: "%.2f s", $0) }) }
+                    SettingsRow("Speed") { ValueSlider(value: $settings.autohideSpeed, range: 0...2, step: 0.05, format: { String(format: "%.2f s", $0) }) }
                 }
-                Toggle("Animate opening apps", isOn: $settings.launchAnimation)
-                Toggle("Show indicators for open apps", isOn: $settings.showIndicators)
-                Toggle("Show suggested and recent apps", isOn: $settings.showRecents)
-                Toggle("Show only open apps", isOn: $settings.openAppsOnly)
-                Toggle("Dim hidden apps", isOn: $settings.dimHidden)
-                Toggle("Scroll up on an icon to show its windows", isOn: $settings.scrollToOpen)
+                SettingsToggle("Animate opening apps", isOn: $settings.launchAnimation)
+                SettingsToggle("Show indicators for open apps", isOn: $settings.showIndicators)
+                SettingsToggle("Show suggested and recent apps", isOn: $settings.showRecents)
+                SettingsToggle("Show only open apps", isOn: $settings.openAppsOnly)
+                SettingsToggle("Dim hidden apps", isOn: $settings.dimHidden)
+                SettingsToggle("Scroll up on an icon to show its windows", isOn: $settings.scrollToOpen)
             }
-            Section {
-                HStack {
-                    Button("Apply to the Dock") {
-                        let value = settings
-                        DispatchQueue.global(qos: .userInitiated).async { value.write(keepingTakeover: false) }
-                    }
-                    .glassButton(prominent: true)
-                    Button("Make My Dawck Docks Match") { matchDocks() }
-                    Spacer()
-                    Button("Restart the Dock") { DispatchQueue.global().async { DockPrefs.restartDock() } }
+            HStack {
+                Button("Apply to the Dock") {
+                    let value = settings
+                    DispatchQueue.global(qos: .userInitiated).async { value.write(keepingTakeover: false) }
                 }
-            } footer: {
-                Text("Applying restarts the Dock, which takes a second.").font(.caption).foregroundStyle(.secondary)
+                .glassButton(prominent: true)
+                Button("Make My Dawck Docks Match") { matchDocks() }
+                Spacer()
+                Button("Restart the Dock") { DispatchQueue.global().async { DockPrefs.restartDock() } }
             }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(minHeight: 640)
     }
 
     /// Copies the Dock's size and magnification to every Dawck dock.

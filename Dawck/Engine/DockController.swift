@@ -132,6 +132,8 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
     private var pointerWasInside = false
     private var hoverRect: NSRect = .zero
     private var isWindowObserved = false
+    private var observesFrames = false
+    private var widgetWork: DispatchWorkItem?
 
     private var isEditing = false
     private var launching = Set<UUID>()
@@ -188,6 +190,7 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
         liveIconTimer?.cancel(); liveIconTimer = nil
         collapseWork?.cancel()
         revealWork?.cancel()
+        widgetWork?.cancel()
         dismissPopover()
         HoverLabel.label.hide()
         appearanceObservation = nil
@@ -518,13 +521,15 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
     private func refreshServices() {
         let items = lastModel?.tiles.map(\.item) ?? []
         let showing = presence != .hidden
-        WidgetHub.shared.subscribe(self, items: showing ? items : []) { [weak self] in self?.requestRefresh() }
+        WidgetHub.shared.subscribe(self, items: showing ? items : []) { [weak self] in self?.widgetsChanged() }
 
         let wantsWindows = dock.hidesInFullscreen || dock.hidesOnWindowOverlap
-        if wantsWindows != isWindowObserved {
+        let wantsFrames = dock.hidesOnWindowOverlap
+        if wantsWindows != isWindowObserved || (wantsWindows && wantsFrames != observesFrames) {
             isWindowObserved = wantsWindows
+            observesFrames = wantsFrames
             if wantsWindows {
-                WindowObserver.shared.register(self) { [weak self] snapshot in self?.windowsChanged(snapshot) }
+                WindowObserver.shared.register(self, needsFrames: wantsFrames) { [weak self] snapshot in self?.windowsChanged(snapshot) }
             } else {
                 WindowObserver.shared.unregister(self)
                 if systemHidden { systemHidden = false; revealed = false; updatePresence(animated: true) }
@@ -557,6 +562,19 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
             timer.cancel()
             liveIconTimer = nil
         }
+    }
+
+    /// New widget readings wait while the pointer is on the dock: redrawing a
+    /// widget mid-hover costs a frame, and nobody reads a gauge while sweeping.
+    private func widgetsChanged() {
+        guard content.isInteracting else { requestRefresh(); return }
+        guard widgetWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.widgetWork = nil
+            self?.widgetsChanged()
+        }
+        widgetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     private func checkTrash() {
@@ -678,16 +696,17 @@ final class DockController: NSObject, DockViewDelegate, NSPopoverDelegate {
         var name = tile.item.displayName
         if tile.item.needsApproval { name += " — needs approval" }
         let dark = content.surface.look.dark
-        if HoverLabel.label.isVisible && HoverLabel.label.alphaValue > 0.5 {
-            HoverLabel.label.show(name, near: rect, edge: dock.edge, dark: dark)
-            return
-        }
+        // The bubble follows once the pointer settles, never tile by tile: a
+        // sweep crosses a dozen tiles, and moving (and resizing) a window for
+        // each is work nobody sees that costs frames everybody does.
+        let showing = HoverLabel.label.isVisible && HoverLabel.label.alphaValue > 0.5
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            HoverLabel.label.show(name, near: rect, edge: self.dock.edge, dark: dark)
+            let target = self.content.visualRect(of: tile.id).map { self.content.screenRect(fromViewRect: $0) } ?? rect
+            HoverLabel.label.show(name, near: target, edge: self.dock.edge, dark: dark)
         }
         labelWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (showing ? 0.07 : 0.14), execute: work)
     }
 
     // MARK: Opening

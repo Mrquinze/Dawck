@@ -64,7 +64,9 @@ struct ProfilesPane: View {
                     .card()
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
         }
     }
 

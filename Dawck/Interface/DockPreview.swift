@@ -48,10 +48,15 @@ private struct DockPreviewView: NSViewRepresentable {
 
     final class PreviewHost: NSView {
         private var dockView: DockView?
+        private var shown: (dock: Dock, style: DockStyle, dark: Bool?)?
 
         override var isFlipped: Bool { false }
 
         func show(dock: Dock, style: DockStyle, forcedDark: Bool?) {
+            // SwiftUI asks again on every change anywhere in the pane; only a
+            // change to what this preview shows is worth redrawing for.
+            if let shown, shown.dock == dock, shown.style == style, shown.dark == forcedDark, dockView != nil { return }
+            shown = (dock, style, forcedDark)
             var items = DockContents.visibleItems(dock)
             if items.isEmpty { items = [DockItem(path: "/System/Applications/Mail.app"), .widget(.clock), DockItem(kind: .trash)] }
             let hub = WidgetHub.shared

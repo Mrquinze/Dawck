@@ -43,7 +43,9 @@ struct WidgetsPane: View {
                 }
                 desktopWidgets
             }
-            .padding(24)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
         }
         .onAppear { if target == nil { target = docks.docks.first?.id } }
     }

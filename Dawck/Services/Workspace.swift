@@ -130,10 +130,13 @@ final class PathInfoCache {
     }
 }
 
-/// Watches other apps' windows, for docks that step aside when a window
-/// covers them or an app goes full screen. Reads only frames and owners, at
-/// the moments they can change, with a slow backstop — and only while some
-/// dock has asked.
+/// Watches other apps' windows, for docks that step aside when an app goes
+/// full screen or a window covers them.
+///
+/// Reads only frames and owners, at the moments they can change. Full screen
+/// needs no polling at all — entering it switches Space, which macOS
+/// announces. Only docks that hide under covering windows add mouse-up and
+/// drag sampling (a window being moved), and then only while one exists.
 final class WindowObserver {
     static let shared = WindowObserver()
 
@@ -142,52 +145,72 @@ final class WindowObserver {
         var fullscreenDisplays: Set<Int> = []
     }
 
-    private var handlers: [ObjectIdentifier: (Snapshot) -> Void] = [:]
+    private struct Registration {
+        var needsFrames: Bool
+        var handler: (Snapshot) -> Void
+    }
+
+    private var registrations: [ObjectIdentifier: Registration] = [:]
     private var latest = Snapshot()
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var backstop: DispatchSourceTimer?
     private var lastDragCheck: CFAbsoluteTime = 0
     private var pending = false
+    private var installedFrames = false
 
     private init() {}
 
-    func register(_ owner: AnyObject, handler: @escaping (Snapshot) -> Void) {
-        handlers[ObjectIdentifier(owner)] = handler
-        if handlers.count == 1 { install() }
+    func register(_ owner: AnyObject, needsFrames: Bool, handler: @escaping (Snapshot) -> Void) {
+        registrations[ObjectIdentifier(owner)] = Registration(needsFrames: needsFrames, handler: handler)
+        reinstall()
         handler(latest)
         check()
     }
 
     func unregister(_ owner: AnyObject) {
-        handlers[ObjectIdentifier(owner)] = nil
-        if handlers.isEmpty { uninstall() }
+        registrations[ObjectIdentifier(owner)] = nil
+        reinstall()
     }
 
-    private func install() {
-        let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification,
-                     NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didHideApplicationNotification,
-                     NSWorkspace.didUnhideApplicationNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleCheck(after: 0.05) })
+    private var wantsFrames: Bool { registrations.values.contains { $0.needsFrames } }
+
+    private func reinstall() {
+        let needed = !registrations.isEmpty
+        if !needed { uninstall(); return }
+        if observers.isEmpty {
+            let center = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+                         NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
+                observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleCheck(after: 0.1) })
+            }
+            observers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleCheck(after: 0.45)
+            })
+            observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleCheck(after: 0.3)
+            })
         }
-        observers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.scheduleCheck(after: 0.4)
-        })
-        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.scheduleCheck(after: 0.3)
-        })
-        if let up = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] _ in self?.scheduleCheck(after: 0.05) }) {
-            monitors.append(up)
+        let frames = wantsFrames
+        guard frames != installedFrames || backstop == nil else { return }
+        installedFrames = frames
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+        backstop?.cancel()
+        if frames {
+            if let up = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] _ in self?.scheduleCheck(after: 0.05) }) {
+                monitors.append(up)
+            }
+            if let drag = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged, handler: { [weak self] _ in
+                let now = CFAbsoluteTimeGetCurrent()
+                guard let self, now - self.lastDragCheck > 0.25 else { return }
+                self.lastDragCheck = now
+                self.scheduleCheck(after: 0)
+            }) { monitors.append(drag) }
         }
-        if let drag = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged, handler: { [weak self] _ in
-            let now = CFAbsoluteTimeGetCurrent()
-            guard let self, now - self.lastDragCheck > 0.12 else { return }
-            self.lastDragCheck = now
-            self.check()
-        }) { monitors.append(drag) }
+        let interval: Double = frames ? 2 : 5
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1.5, repeating: 1.5, leeway: .milliseconds(500))
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
         backstop = timer
@@ -203,6 +226,7 @@ final class WindowObserver {
         observers = []
         backstop?.cancel()
         backstop = nil
+        installedFrames = false
     }
 
     private func scheduleCheck(after delay: TimeInterval) {
@@ -215,18 +239,26 @@ final class WindowObserver {
     }
 
     private func check() {
-        guard !handlers.isEmpty else { return }
-        let snapshot = Self.read()
-        guard snapshot != latest else { return }
-        latest = snapshot
-        for handler in handlers.values { handler(snapshot) }
+        guard !registrations.isEmpty else { return }
+        let frames = wantsFrames
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let snapshot = Self.read(includeFrames: frames)
+            DispatchQueue.main.async {
+                guard let self, snapshot != self.latest else { return }
+                self.latest = snapshot
+                for registration in self.registrations.values { registration.handler(snapshot) }
+            }
+        }
     }
 
-    private static func read() -> Snapshot {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-              let primaryHeight = NSScreen.screens.first?.frame.height else { return Snapshot() }
+    private static func read(includeFrames: Bool) -> Snapshot {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return Snapshot()
+        }
+        let screens = DispatchQueue.main.sync { NSScreen.screens.map { ($0.displayID, $0.frame) } }
+        guard let primaryHeight = screens.first?.1.height else { return Snapshot() }
         let me = ProcessInfo.processInfo.processIdentifier
-        var snapshot = Snapshot()
+        var frames: [CGRect] = []
         for window in list {
             guard (window[kCGWindowLayer as String] as? Int) == 0,
                   (window[kCGWindowOwnerPID as String] as? pid_t) != me,
@@ -234,16 +266,17 @@ final class WindowObserver {
                   let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
                   let x = bounds["X"], let y = bounds["Y"], let w = bounds["Width"], let h = bounds["Height"],
                   w >= 40, h >= 40 else { continue }
-            snapshot.frames.append(CGRect(x: x, y: primaryHeight - y - h, width: w, height: h))
+            frames.append(CGRect(x: x, y: primaryHeight - y - h, width: w, height: h))
         }
-        for screen in NSScreen.screens {
-            guard let id = screen.displayID else { continue }
-            let target = screen.frame
-            if snapshot.frames.contains(where: { abs($0.minX - target.minX) < 2 && abs($0.minY - target.minY) < 2
+        var snapshot = Snapshot()
+        for (id, target) in screens {
+            guard let id else { continue }
+            if frames.contains(where: { abs($0.minX - target.minX) < 2 && abs($0.minY - target.minY) < 2
                 && abs($0.width - target.width) < 2 && abs($0.height - target.height) < 2 }) {
                 snapshot.fullscreenDisplays.insert(id)
             }
         }
+        if includeFrames { snapshot.frames = frames }
         return snapshot
     }
 }

@@ -30,10 +30,13 @@ enum PlateShape {
 }
 
 /// Draws a `DockStyle` as a plate: shadow and glow, a blur or Liquid Glass
-/// underneath, and the colour, gloss, rim and pointer highlight on top.
+/// underneath, and the colour, gloss and rim on top.
 ///
-/// Everything is a layer that the render server composites; hovering moves a
-/// single pre-rendered highlight and nothing else is redrawn.
+/// Everything that doesn't move is drawn once into two bitmaps — the shadow
+/// and glow, and the decoration — and redrawn only when the look, the size or
+/// the screen changes. No masks, so the render server never needs an
+/// offscreen pass: while tiles magnify, the plate is just two textures and a
+/// blur being composited. The only moving part is the pointer highlight.
 final class PlateView: NSView {
     enum Backdrop: Equatable {
         /// Blur what is behind the window — a floating dock.
@@ -47,7 +50,6 @@ final class PlateView: NSView {
     private(set) var style: DockStyle
     private(set) var look: StyleLook
     var backdrop: Backdrop { didSet { if backdrop != oldValue { effectKey = nil; refresh() } } }
-    /// Shrinks radii and strokes for small previews.
     var detailScale: CGFloat = 1 { didSet { if detailScale != oldValue { refresh() } } }
     var plateFrame: CGRect = .zero { didSet { if plateFrame != oldValue { needsLayout = true } } }
     /// Forces dark or light regardless of the view's appearance (previews).
@@ -57,24 +59,39 @@ final class PlateView: NSView {
 
     private let shadowHost = NSView()
     private let shadowLayer = CALayer()
-    private let glowLayer = CALayer()
-    private let shadowMask = CAShapeLayer()
-    private let glowMask = CAShapeLayer()
-
     private var effectView: NSView?
     private var effectKey: String?
     private var maskRadius: CGFloat = -1
-
-    private let decor = NSView()
-    private let baseLayer = CALayer()
-    private let fillLayer = CAGradientLayer()
-    private let sheenLayer = CAGradientLayer()
-    private let glossLayer = CAGradientLayer()
+    private let decorHost = NSView()
+    private let decorLayer = CALayer()
+    private let shineClip = CALayer()
     private let shineLayer = CALayer()
-    private let innerLine = CAShapeLayer()
-    private let rimLayer = CAGradientLayer()
-    private let rimMask = CAShapeLayer()
 
+    private struct DecorKey: Equatable {
+        var size: CGSize
+        var scale: CGFloat
+        var radius: CGFloat
+        var detail: CGFloat
+        var simulated: Bool
+        var look: StyleLook
+    }
+
+    private struct ShadowKey: Equatable {
+        var size: CGSize
+        var plate: CGRect
+        var scale: CGFloat
+        var radius: CGFloat
+        var detail: CGFloat
+        var shadowColor: CodableColor
+        var shadowOpacity: Double
+        var shadowRadius: CGFloat
+        var shadowOffset: CGFloat
+        var glowColor: CodableColor
+        var glowOpacity: Double
+    }
+
+    private var decorKey: DecorKey?
+    private var shadowKey: ShadowKey?
     private var lightPoint: CGPoint?
     private var cancellable: AnyCancellable?
 
@@ -89,32 +106,24 @@ final class PlateView: NSView {
         shadowHost.wantsLayer = true
         shadowHost.layer?.masksToBounds = false
         shadowHost.layer?.addSublayer(shadowLayer)
-        shadowHost.layer?.addSublayer(glowLayer)
-        shadowLayer.mask = shadowMask
-        glowLayer.mask = glowMask
-        for mask in [shadowMask, glowMask] {
-            mask.fillRule = .evenOdd
-            mask.fillColor = CGColor(gray: 0, alpha: 1)
-        }
         addSubview(shadowHost)
 
-        decor.wantsLayer = true
-        decor.layer?.masksToBounds = true
-        for sub in [baseLayer, fillLayer, sheenLayer, glossLayer, shineLayer, innerLine, rimLayer] {
-            decor.layer?.addSublayer(sub)
-        }
-        rimLayer.mask = rimMask
-        rimMask.fillColor = nil
-        rimMask.strokeColor = CGColor(gray: 0, alpha: 1)
-        innerLine.fillColor = nil
+        decorHost.wantsLayer = true
+        decorHost.layer?.masksToBounds = false
+        decorHost.layer?.addSublayer(decorLayer)
+        decorHost.layer?.addSublayer(shineClip)
+        shineClip.masksToBounds = true
+        shineClip.cornerCurve = .continuous
+        shineClip.addSublayer(shineLayer)
         shineLayer.contents = Self.highlightImage
         shineLayer.contentsGravity = .resize
-        addSubview(decor)
+        addSubview(decorHost)
 
         cancellable = SystemGlass.shared.$amount.dropFirst().sink { [weak self] _ in
             guard let self, self.style.followsSystemGlass else { return }
             self.refresh()
         }
+        updateLook()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -130,6 +139,7 @@ final class PlateView: NSView {
 
     /// Moves the pointer highlight; `nil` parks it top-leading.
     func setLight(at point: CGPoint?) {
+        guard point != lightPoint else { return }
         lightPoint = point
         placeHighlight()
     }
@@ -139,12 +149,17 @@ final class PlateView: NSView {
         if let fitInset { plateFrame = bounds.insetBy(dx: fitInset, dy: fitInset) }
         shadowHost.frame = bounds
         effectView?.frame = plateFrame
-        decor.frame = plateFrame
+        decorHost.frame = plateFrame
         refresh()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
         refresh()
     }
 
@@ -158,94 +173,69 @@ final class PlateView: NSView {
         return style.isDark(system: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     }
 
+    private var scaleFactor: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+
+    /// Works the look out for the current appearance. Cheap; called before
+    /// anything that needs the colours.
+    @discardableResult
+    func updateLook() -> StyleLook {
+        let native = SystemGlass.hasNativeGlass && backdrop != .simulated
+        look = style.look(dark: isDark, nativeGlass: native, glassBias: SystemGlass.shared.bias)
+        return look
+    }
+
+    /// A length rounded to whole device pixels, so hairlines stay sharp on
+    /// 1× displays.
+    private func pixelAligned(_ value: CGFloat) -> CGFloat {
+        let scale = scaleFactor
+        return max(1 / scale, (value * scale).rounded() / scale)
+    }
+
     // MARK: Refresh
 
     func refresh() {
-        let native = SystemGlass.hasNativeGlass && backdrop != .simulated
-        look = style.look(dark: isDark, nativeGlass: native, glassBias: SystemGlass.shared.bias)
+        updateLook()
         guard plateFrame.width > 1, plateFrame.height > 1 else { return }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
         let r = style.resolvedCornerRadius(for: plateFrame.size) * detailScale
-        let bounds = CGRect(origin: .zero, size: plateFrame.size)
+        let scale = scaleFactor
         updateEffect(radius: r)
 
-        if let layer = decor.layer {
-            layer.cornerRadius = r
-            layer.cornerCurve = .continuous
+        let plateBounds = CGRect(origin: .zero, size: plateFrame.size)
+        decorLayer.frame = plateBounds
+        decorLayer.contentsScale = scale
+        let decor = DecorKey(size: plateBounds.size, scale: scale, radius: r, detail: detailScale,
+                             simulated: backdrop == .simulated, look: look)
+        if decor != decorKey {
+            decorKey = decor
+            decorLayer.contents = Self.render(size: plateBounds.size, scale: scale) { ctx in
+                self.drawDecoration(ctx, bounds: plateBounds, radius: r, scale: scale)
+            }
         }
 
-        // Base: the flat stand-in for a blur in swatches.
-        baseLayer.frame = bounds
-        if backdrop == .simulated, look.backdrop != .none {
-            baseLayer.backgroundColor = look.dark ? CGColor(gray: 0.12, alpha: 0.78) : CGColor(gray: 0.98, alpha: 0.72)
-            baseLayer.isHidden = false
-        } else {
-            baseLayer.isHidden = true
+        shadowLayer.frame = bounds
+        shadowLayer.contentsScale = scale
+        let shadow = ShadowKey(size: bounds.size, plate: plateFrame, scale: scale, radius: r, detail: detailScale,
+                               shadowColor: look.shadowColor, shadowOpacity: look.shadowOpacity, shadowRadius: look.shadowRadius,
+                               shadowOffset: look.shadowOffset, glowColor: look.glowColor, glowOpacity: look.glowOpacity)
+        if shadow != shadowKey {
+            shadowKey = shadow
+            let hasShadow = look.shadowOpacity > 0.005 || look.glowOpacity > 0.01
+            shadowLayer.contents = hasShadow ? Self.render(size: bounds.size, scale: scale) { ctx in
+                self.drawShadow(ctx, radius: r, scale: scale)
+            } : nil
         }
 
-        // Colour
-        fillLayer.frame = bounds
-        var colors = look.fill.map(\.cgColor)
-        if colors.count == 1 { colors.append(colors[0]) }
-        fillLayer.colors = colors
-        fillLayer.isHidden = colors.isEmpty || look.fillOpacity < 0.005
-        fillLayer.opacity = Float(look.fillOpacity)
-        let radians = look.angle * .pi / 180
-        fillLayer.startPoint = CGPoint(x: 0.5 - sin(radians) / 2, y: 0.5 + cos(radians) / 2)
-        fillLayer.endPoint = CGPoint(x: 0.5 + sin(radians) / 2, y: 0.5 - cos(radians) / 2)
-
-        // A soft brighter top edge.
-        sheenLayer.frame = bounds
-        sheenLayer.colors = [CGColor(gray: 1, alpha: look.sheen), CGColor(gray: 1, alpha: 0)]
-        sheenLayer.startPoint = CGPoint(x: 0.5, y: 1)
-        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.45)
-        sheenLayer.isHidden = look.sheen < 0.005
-
-        // The Classic shelf's hard gloss band across the top half.
-        glossLayer.frame = bounds
-        let g = look.gloss
-        glossLayer.colors = [CGColor(gray: 1, alpha: 0.42 * g), CGColor(gray: 1, alpha: 0.14 * g),
-                             CGColor(gray: 1, alpha: 0), CGColor(gray: 1, alpha: 0)]
-        glossLayer.locations = [0, 0.49, 0.5, 1]
-        glossLayer.startPoint = CGPoint(x: 0.5, y: 1)
-        glossLayer.endPoint = CGPoint(x: 0.5, y: 0)
-        glossLayer.isHidden = g < 0.005
-
-        // Inner hairline (Classic).
-        if let line = look.innerLine {
-            innerLine.isHidden = false
-            innerLine.frame = bounds
-            let inset = 1.5 * detailScale
-            innerLine.path = PlateShape.path(in: bounds.insetBy(dx: inset, dy: inset), radius: max(r - inset, 0))
-            innerLine.strokeColor = line.cgColor
-            innerLine.lineWidth = 1
-        } else {
-            innerLine.isHidden = true
-        }
-
-        // Rim: a gradient stroke, brighter on the side the light comes from.
-        rimLayer.frame = bounds
-        rimLayer.colors = [look.rimTop.cgColor, look.rimBottom.cgColor]
-        rimLayer.startPoint = CGPoint(x: 0.5, y: 1)
-        rimLayer.endPoint = CGPoint(x: 0.5, y: 0)
-        let width = max(0.5, look.rimWidth * detailScale)
-        rimMask.frame = bounds
-        rimMask.path = PlateShape.path(in: bounds.insetBy(dx: width / 2, dy: width / 2), radius: max(r - width / 2, 0))
-        rimMask.lineWidth = width
-        rimLayer.isHidden = look.rimTop.alpha < 0.01 && look.rimBottom.alpha < 0.01
-
-        // Pointer highlight.
-        let diameter = max(min(bounds.width, bounds.height) * 2.2, 8)
-        shineLayer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        shineClip.frame = plateBounds
+        shineClip.cornerRadius = min(r, min(plateBounds.width, plateBounds.height) / 2)
+        shineClip.isHidden = look.shine < 0.01
         shineLayer.opacity = Float(look.shine)
-        shineLayer.isHidden = look.shine < 0.01
+        let diameter = max(min(plateBounds.width, plateBounds.height) * 2.2, 8)
+        shineLayer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
         placeHighlight()
-
-        applyShadows(radius: r)
     }
 
     private func updateEffect(radius r: CGFloat) {
@@ -278,9 +268,11 @@ final class PlateView: NSView {
         guard let view = effectView else { return }
         view.frame = plateFrame
         if let blur = view as? NSVisualEffectView {
-            if case .blur(let material) = look.backdrop { blur.material = material }
-            blur.appearance = NSAppearance(named: look.dark ? .vibrantDark : .vibrantLight)
-            blur.alphaValue = CGFloat(clamp(style.opacity, 0.25, 1))
+            if case .blur(let material) = look.backdrop, blur.material != material { blur.material = material }
+            let appearance = NSAppearance(named: look.dark ? .vibrantDark : .vibrantLight)
+            if blur.appearance?.name != appearance?.name { blur.appearance = appearance }
+            let alpha = CGFloat(clamp(style.opacity, 0.25, 1))
+            if abs(blur.alphaValue - alpha) > 0.001 { blur.alphaValue = alpha }
             if abs(maskRadius - r) > 0.5 {
                 blur.maskImage = PlateShape.stretchableMask(radius: r)
                 maskRadius = r
@@ -288,6 +280,119 @@ final class PlateView: NSView {
         } else {
             Self.configureGlassView(view, radius: r, look: look)
         }
+    }
+
+    // MARK: Drawing
+
+    private static func render(size: CGSize, scale: CGFloat, _ draw: (CGContext) -> Void) -> CGImage? {
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        guard width > 0, height > 0, width <= 8192, height <= 8192,
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.interpolationQuality = .high
+        draw(ctx)
+        return ctx.makeImage()
+    }
+
+    private func drawDecoration(_ ctx: CGContext, bounds: CGRect, radius r: CGFloat, scale: CGFloat) {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let path = PlateShape.path(in: bounds, radius: r)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+
+        // The flat stand-in for a blur, in swatches.
+        if backdrop == .simulated, look.backdrop != .none {
+            ctx.setFillColor(look.dark ? CGColor(gray: 0.12, alpha: 0.8) : CGColor(gray: 0.98, alpha: 0.74))
+            ctx.fill(bounds)
+        }
+
+        // Colour.
+        if !look.fill.isEmpty, look.fillOpacity > 0.005 {
+            ctx.saveGState()
+            ctx.setAlpha(CGFloat(look.fillOpacity))
+            if look.fill.count == 1 {
+                ctx.setFillColor(look.fill[0].cgColor)
+                ctx.fill(bounds)
+            } else if let gradient = CGGradient(colorsSpace: space, colors: look.fill.map(\.cgColor) as CFArray, locations: nil) {
+                let radians = look.angle * .pi / 180
+                let start = CGPoint(x: bounds.minX + bounds.width * (0.5 - sin(radians) / 2), y: bounds.minY + bounds.height * (0.5 + cos(radians) / 2))
+                let end = CGPoint(x: bounds.minX + bounds.width * (0.5 + sin(radians) / 2), y: bounds.minY + bounds.height * (0.5 - cos(radians) / 2))
+                ctx.drawLinearGradient(gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            ctx.restoreGState()
+        }
+
+        // A soft brighter top edge.
+        if look.sheen > 0.005,
+           let gradient = CGGradient(colorsSpace: space, colors: [CGColor(gray: 1, alpha: look.sheen), CGColor(gray: 1, alpha: 0)] as CFArray, locations: [0, 1]) {
+            ctx.drawLinearGradient(gradient, start: CGPoint(x: bounds.midX, y: bounds.maxY),
+                                   end: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.45), options: [])
+        }
+
+        // The Classic shelf's hard gloss band.
+        if look.gloss > 0.005 {
+            let g = look.gloss
+            let colors = [CGColor(gray: 1, alpha: 0.42 * g), CGColor(gray: 1, alpha: 0.14 * g), CGColor(gray: 1, alpha: 0), CGColor(gray: 1, alpha: 0)]
+            if let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: [0, 0.49, 0.5, 1]) {
+                ctx.drawLinearGradient(gradient, start: CGPoint(x: bounds.midX, y: bounds.maxY), end: CGPoint(x: bounds.midX, y: bounds.minY), options: [])
+            }
+        }
+        ctx.restoreGState()
+
+        // Inner hairline (Classic).
+        if let line = look.innerLine {
+            let width = pixelAligned(1)
+            let inset = pixelAligned(1.5 * detailScale) + width / 2
+            ctx.addPath(PlateShape.path(in: bounds.insetBy(dx: inset, dy: inset), radius: max(r - inset, 0)))
+            ctx.setStrokeColor(line.cgColor)
+            ctx.setLineWidth(width)
+            ctx.strokePath()
+        }
+
+        // Rim: a gradient stroke, brighter on top where the light comes from.
+        if look.rimTop.alpha > 0.01 || look.rimBottom.alpha > 0.01 {
+            let width = pixelAligned(look.rimWidth * detailScale)
+            ctx.saveGState()
+            ctx.addPath(PlateShape.path(in: bounds.insetBy(dx: width / 2, dy: width / 2), radius: max(r - width / 2, 0)))
+            ctx.setLineWidth(width)
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            if let gradient = CGGradient(colorsSpace: space, colors: [look.rimTop.cgColor, look.rimBottom.cgColor] as CFArray, locations: [0, 1]) {
+                ctx.drawLinearGradient(gradient, start: CGPoint(x: bounds.midX, y: bounds.maxY), end: CGPoint(x: bounds.midX, y: bounds.minY), options: [])
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    private func drawShadow(_ ctx: CGContext, radius r: CGFloat, scale: CGFloat) {
+        let path = PlateShape.path(in: plateFrame, radius: r)
+        // Shadow blur and offset are in device pixels, whatever the CTM says.
+        if look.shadowOpacity > 0.005 {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -look.shadowOffset * detailScale * scale),
+                          blur: look.shadowRadius * 1.1 * detailScale * scale,
+                          color: look.shadowColor.with(alpha: look.shadowOpacity).cgColor)
+            ctx.addPath(path)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+        if look.glowOpacity > 0.01 {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: max(2, 22 * CGFloat(look.glowOpacity)) * detailScale * scale,
+                          color: look.glowColor.with(alpha: min(look.glowOpacity, 1)).cgColor)
+            ctx.addPath(path)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+        // The plate itself stays clear: a translucent plate mustn't show its own shadow.
+        ctx.setBlendMode(.clear)
+        ctx.addPath(path)
+        ctx.fillPath()
     }
 
     // MARK: Liquid Glass
@@ -306,10 +411,14 @@ final class PlateView: NSView {
     private static func configureGlassView(_ view: NSView, radius: CGFloat, look: StyleLook) {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *), let glass = view as? NSGlassEffectView {
-            glass.cornerRadius = radius
-            if case .liquid(let clear) = look.backdrop { glass.style = clear ? .clear : .regular }
+            if abs(glass.cornerRadius - radius) > 0.01 { glass.cornerRadius = radius }
+            if case .liquid(let clear) = look.backdrop {
+                let style: NSGlassEffectView.Style = clear ? .clear : .regular
+                if glass.style != style { glass.style = style }
+            }
             glass.tintColor = look.glassTint?.nsColor
-            glass.appearance = NSAppearance(named: look.dark ? .darkAqua : .aqua)
+            let appearance = NSAppearance(named: look.dark ? .darkAqua : .aqua)
+            if glass.appearance?.name != appearance?.name { glass.appearance = appearance }
         }
         #endif
     }
@@ -317,7 +426,7 @@ final class PlateView: NSView {
     // MARK: Highlight
 
     private func placeHighlight() {
-        guard plateFrame.width > 1 else { return }
+        guard plateFrame.width > 1, !shineClip.isHidden else { return }
         let target: CGPoint
         if let lightPoint {
             target = CGPoint(x: min(max(lightPoint.x - plateFrame.minX, 0), plateFrame.width),
@@ -344,40 +453,10 @@ final class PlateView: NSView {
         return ctx.makeImage()
     }()
 
-    // MARK: Shadow and glow
-
-    private func applyShadows(radius r: CGFloat) {
-        let path = PlateShape.path(in: plateFrame, radius: r)
-        shadowLayer.frame = bounds
-        shadowLayer.shadowPath = path
-        shadowLayer.shadowColor = look.shadowColor.cgColor
-        shadowLayer.shadowOpacity = Float(look.shadowOpacity)
-        shadowLayer.shadowRadius = look.shadowRadius * 0.6 * detailScale
-        shadowLayer.shadowOffset = CGSize(width: 0, height: -look.shadowOffset * detailScale)
-        shadowLayer.isHidden = look.shadowOpacity < 0.005
-
-        glowLayer.frame = bounds
-        glowLayer.shadowPath = path
-        glowLayer.shadowColor = look.glowColor.cgColor
-        glowLayer.shadowOpacity = Float(min(look.glowOpacity * 0.9, 1))
-        glowLayer.shadowRadius = max(1, 18 * CGFloat(look.glowOpacity)) * 0.6 * detailScale
-        glowLayer.shadowOffset = .zero
-        glowLayer.isHidden = look.glowOpacity < 0.01
-
-        // Both stay outside the plate: a translucent plate mustn't show its own shadow.
-        let outside = CGMutablePath()
-        outside.addRect(bounds.insetBy(dx: -8, dy: -8))
-        outside.addPath(path)
-        for mask in [shadowMask, glowMask] {
-            mask.frame = bounds
-            mask.path = outside
-        }
-    }
-
     /// How far the shadow and glow reach past the plate.
     static func margin(for style: DockStyle) -> CGFloat {
         let look = style.look(dark: true, nativeGlass: false)
-        let shadow = look.shadowRadius * 1.2 * CGFloat(style.shadow > 0.01 ? 1 : 0) + look.shadowOffset
+        let shadow = style.shadow > 0.01 ? look.shadowRadius * 1.2 + look.shadowOffset : 0
         let glow = CGFloat(style.glow) * 30
         return min(max(ceil(max(shadow, glow)) + 6, 10), 72)
     }

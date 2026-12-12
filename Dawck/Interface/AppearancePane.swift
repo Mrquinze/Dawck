@@ -45,7 +45,9 @@ struct AppearancePane: View {
                 tuning
                 saved
             }
-            .padding(24)
+            .padding(.horizontal, 22).padding(.vertical, 18)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -65,7 +67,7 @@ struct AppearancePane: View {
                     } label: {
                         VStack(spacing: 7) {
                             ZStack {
-                                Wallpaper(colors: [.blue, .purple])
+                                SwatchBackdrop(colors: [.blue, .purple])
                                 PlateSwatch(style: DockStyle.presets.first { $0.material == material } ?? style, dark: previewDark, inset: 10)
                                     .frame(height: 30).padding(.horizontal, 8)
                             }
@@ -101,7 +103,7 @@ struct AppearancePane: View {
                     Button { styles.apply(preset) } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             ZStack {
-                                Wallpaper(colors: preset.colors.map(\.color))
+                                SwatchBackdrop(colors: preset.colors.map(\.color))
                                 PlateSwatch(style: preset, dark: previewDark ?? (preset.appearance == .dark ? true : nil), inset: 8)
                                     .frame(height: 28).padding(.horizontal, 10)
                             }
@@ -168,47 +170,49 @@ struct AppearancePane: View {
     // MARK: Tuning
 
     private var tuning: some View {
-        Form {
-            Section("Plate") {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Plate") {
                 if style.material == .liquidGlass {
-                    Picker("Glass", selection: bind(\.clearGlass)) {
-                        Text("Frosted").tag(false)
-                        Text("Clear").tag(true)
-                    }.pickerStyle(.segmented)
-                    if !SystemGlass.hasNativeGlass {
-                        Text("Apple's Liquid Glass needs macOS 26 — Dawck draws its own glass here.").font(.caption).foregroundStyle(.secondary)
+                    SettingsRow("Glass", detail: SystemGlass.hasNativeGlass ? nil : "Apple's Liquid Glass needs macOS 26 — Dawck draws its own here.") {
+                        Picker("", selection: bind(\.clearGlass)) {
+                            Text("Frosted").tag(false)
+                            Text("Clear").tag(true)
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 160)
                     }
                 }
-                LabeledContent("Colour strength") { ValueSlider(value: bind(\.tint), range: 0...1) }
+                SettingsRow("Colour strength") { ValueSlider(value: bind(\.tint), range: 0...1) }
                 if style.material != .liquidGlass {
-                    LabeledContent("Opacity") { ValueSlider(value: bind(\.opacity), range: 0.25...1) }
+                    SettingsRow("Opacity") { ValueSlider(value: bind(\.opacity), range: 0.25...1) }
                 }
-                Toggle("Fully rounded ends", isOn: bind(\.capsule))
+                SettingsToggle("Fully rounded ends", isOn: bind(\.capsule))
                 if !style.capsule {
-                    LabeledContent("Corner radius") { ValueSlider(value: bind(\.cornerRadius), range: 0...40, step: 1, format: { "\(Int($0)) pt" }) }
+                    SettingsRow("Corner radius") { ValueSlider(value: bind(\.cornerRadius), range: 0...40, step: 1, format: { "\(Int($0)) pt" }) }
                 }
-                LabeledContent("Padding") { ValueSlider(value: bind(\.padding), range: 2...24, step: 1, format: { "\(Int($0)) pt" }) }
+                SettingsRow("Padding") { ValueSlider(value: bind(\.padding), range: 2...24, step: 1, format: { "\(Int($0)) pt" }) }
             }
-            Section("Light") {
-                LabeledContent("Edge light") { ValueSlider(value: bind(\.border), range: 0...1) }
-                LabeledContent("Pointer shine") { ValueSlider(value: bind(\.shine), range: 0...1) }
-                LabeledContent("Shadow") { ValueSlider(value: bind(\.shadow), range: 0...1) }
-                LabeledContent("Glow") { ValueSlider(value: bind(\.glow), range: 0...1) }
-                Toggle("Follow the system's clear/tinted glass setting", isOn: bind(\.followsSystemGlass))
+            SettingsGroup("Light") {
+                SettingsRow("Edge light") { ValueSlider(value: bind(\.border), range: 0...1) }
+                SettingsRow("Pointer shine") { ValueSlider(value: bind(\.shine), range: 0...1) }
+                SettingsRow("Shadow") { ValueSlider(value: bind(\.shadow), range: 0...1) }
+                SettingsRow("Glow") { ValueSlider(value: bind(\.glow), range: 0...1) }
+                SettingsToggle("Follow the system's clear/tinted glass setting", isOn: bind(\.followsSystemGlass))
             }
-            Section("Tiles") {
-                Picker("App icons", selection: bind(\.iconStyle)) {
-                    ForEach(IconStyle.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
-                Picker("Widget backing", selection: bind(\.tileShape)) {
-                    ForEach(TileShape.allCases) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented)
+            SettingsGroup("Tiles") {
+                SettingsRow("App icons") {
+                    Picker("", selection: bind(\.iconStyle)) {
+                        ForEach(IconStyle.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                }
+                SettingsRow("Widget backing") {
+                    Picker("", selection: bind(\.tileShape)) {
+                        ForEach(TileShape.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 300)
+                }
                 if style.tileShape != .none {
-                    LabeledContent("Backing strength") { ValueSlider(value: bind(\.tileBacking), range: 0...1) }
+                    SettingsRow("Backing strength") { ValueSlider(value: bind(\.tileBacking), range: 0...1) }
                 }
             }
         }
-        .formStyle(.grouped).scrollDisabled(true).frame(minHeight: 700)
     }
 
     // MARK: Saved looks
@@ -250,5 +254,19 @@ struct AppearancePane: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
         _ = styles.saveCurrent(named: name.isEmpty ? style.name : name)
+    }
+}
+
+/// A flat two-tone backdrop for small swatches — one gradient, nothing to blur.
+struct SwatchBackdrop: View {
+    let colors: [Color]
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let a = colors.first ?? .blue
+        let b = colors.count > 1 ? colors[colors.count - 1] : .purple
+        LinearGradient(colors: [a.opacity(scheme == .dark ? 0.55 : 0.4), b.opacity(scheme == .dark ? 0.45 : 0.32)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.94))
     }
 }
